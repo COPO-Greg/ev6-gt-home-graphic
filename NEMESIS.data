@@ -1,0 +1,18 @@
+[nemesis]
+version=1.2
+id=ev6.gt.graphic
+name=EV6 GT Home Graphic
+type=application
+package-version=1.3.0
+short-desc="2023 Kia EV6 GT art for the stock EV home widget."
+detailed-desc="Swaps the generic hatchback on the stock EV battery widget for a translucent 2023 Kia EV6 GT with a floor-pan battery: 126 frames (day/night, normal/low/critical) plus charging bolt. Checks the launcher has the widget entries first. Reversible."
+changelog="No APK MD5 pin: checks the 128 widget entries instead"
+os=any
+models=any
+depends=usb-handler@>=1.17.2
+
+[patch.1]
+target=/system/*/Launcher_WP3.apk
+engine=exec
+tool=bin/lp-ev6gt
+args=entries
