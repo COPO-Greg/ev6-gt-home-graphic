@@ -1,0 +1,66 @@
+#!/system/bin/sh
+# NEMESIS LivePatch exec tool: lp-ev6ev <token> <in> <out>   (<token> = "entries", the [patch.2] args; ignored)
+# EV6 GT Graphic 1.4.1, Electric Vehicle app (HKMC_TAppEV3.apk): EV main screen battery widget + Electricity Use screen.
+# No MD5 pin: bin/ev6patch --set ev accepts any HKMC_TAppEV3.apk that is a valid apk (AndroidManifest.xml,
+# resources.arsc, META-INF/MANIFEST.MF) AND holds the 220 CORE entries it replaces (STORED, or the stock-deflated night
+# ev_etc_battery_y_16..20), in res/drawable-nodpi (day) and res/drawable-night-nodpi (night): ev_ic_battery_bg_hatch_nor/_war,
+# ev_ic_battery_cover_hatch, ev_etc_battery_charging, ev_etc_battery_s_charging and ev_etc_battery_{,y_,r_,s_,s_r_}00..20.
+# 1.4.1 adds 21 OPTIONAL car layers, same art, replaced when the apk holds them: the generic ev_ic_battery_bg_nor/_war/_cover
+# (the car this app really draws on the EV main screen; day-only entries, so night mode falls back to them), and the suv /
+# ce_sedan (day + night) and sedan / 1ttruck (day only) bg nor/war + cover. Day-only entries get the day art, night entries
+# the night art. Everything else is copied byte for byte.
+# An EV app without the core entries (another variant): exit 10, the stock file passes through unchanged, so the Home
+# screen part of the package still installs. Any other problem: exit 1 with a reason, <out> removed, nothing changed.
+# Only mksh builtins and toolbox rm/chmod.
+[ $# -ge 3 ] && shift
+in="$1"; out="$2"
+[ -f "$in" ] || { echo "ev6gt-ev: cannot read the input apk $in. Nothing changed."; exit 1; }
+[ -f bin/ev6patch ] || { echo "ev6gt-ev: bin/ev6patch is missing from the package"; exit 1; }
+chmod 755 bin/ev6patch 2>/dev/null
+args=""
+for m in day night; do
+    case "$m" in day) d=res/drawable-nodpi ;; *) d=res/drawable-night-nodpi ;; esac
+    for n in ev_ic_battery_bg_hatch_nor ev_ic_battery_bg_hatch_war ev_ic_battery_cover_hatch ev_etc_battery_charging ev_etc_battery_s_charging; do
+        f=files/ev/$m/$n.webp
+        [ -s "$f" ] || { echo "ev6gt-ev: missing $f in the package"; exit 1; }
+        args="$args $d/$n.webp=$f"
+    done
+    for p in "" y_ r_ s_ s_r_; do
+        for i in 00 01 02 03 04 05 06 07 08 09 10 11 12 13 14 15 16 17 18 19 20; do
+            f=files/ev/$m/ev_etc_battery_$p$i.webp
+            [ -s "$f" ] || { echo "ev6gt-ev: missing $f in the package"; exit 1; }
+            args="$args $d/ev_etc_battery_$p$i.webp=$f"
+        done
+    done
+done
+# optional body layers (1.4.1): same EV6 GT car files as the hatch layers; day-only entries use the day art
+D=files/ev/day; N=files/ev/night
+for f in $D/ev_ic_battery_bg_hatch_nor.webp $D/ev_ic_battery_bg_hatch_war.webp $D/ev_ic_battery_cover_hatch.webp $N/ev_ic_battery_bg_hatch_nor.webp $N/ev_ic_battery_bg_hatch_war.webp $N/ev_ic_battery_cover_hatch.webp; do
+    [ -s "$f" ] || { echo "ev6gt-ev: missing $f in the package"; exit 1; }
+done
+d=res/drawable-nodpi
+args="$args $d/ev_ic_battery_bg_nor.webp=$D/ev_ic_battery_bg_hatch_nor.webp $d/ev_ic_battery_bg_war.webp=$D/ev_ic_battery_bg_hatch_war.webp $d/ev_ic_battery_cover.webp=$D/ev_ic_battery_cover_hatch.webp"
+for b in suv ce_sedan sedan 1ttruck; do
+    args="$args $d/ev_ic_battery_bg_"$b"_nor.webp=$D/ev_ic_battery_bg_hatch_nor.webp $d/ev_ic_battery_bg_"$b"_war.webp=$D/ev_ic_battery_bg_hatch_war.webp $d/ev_ic_battery_cover_"$b".webp=$D/ev_ic_battery_cover_hatch.webp"
+done
+d=res/drawable-night-nodpi
+for b in suv ce_sedan; do
+    args="$args $d/ev_ic_battery_bg_"$b"_nor.webp=$N/ev_ic_battery_bg_hatch_nor.webp $d/ev_ic_battery_bg_"$b"_war.webp=$N/ev_ic_battery_bg_hatch_war.webp $d/ev_ic_battery_cover_"$b".webp=$N/ev_ic_battery_cover_hatch.webp"
+done
+rm -f "$out"
+msg=$(bin/ev6patch --set ev "$in" "$out" $args 2>&1)
+rc=$?
+if [ $rc -eq 3 ]; then
+    rm -f "$out"
+    echo "$msg"
+    echo "ev6gt-ev: this EV app has no EV6 GT targets, its screen stays stock (Home screen graphic is not affected)"
+    exit 10
+fi
+if [ $rc -ne 0 ]; then
+    rm -f "$out"
+    case "$rc" in 126|127) echo "ev6gt-ev: this unit could not run bin/ev6patch (exit $rc). Nothing changed." ;; *) echo "$msg" ;; esac
+    exit 1
+fi
+[ -s "$out" ] || { rm -f "$out"; echo "ev6gt-ev: the patcher wrote nothing. Nothing changed."; exit 1; }
+echo "ev6gt-ev: HKMC_TAppEV3.apk patched: EV6 GT car layers (hatch + generic + other body styles) and 214 battery slab / charging overlays replaced"
+exit 0

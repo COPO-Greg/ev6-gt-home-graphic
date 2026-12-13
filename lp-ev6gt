@@ -1,6 +1,6 @@
 #!/system/bin/sh
 # NEMESIS LivePatch exec tool: lp-ev6gt <token> <in> <out>   (<token> = "entries", the [patch.1] args; ignored)
-# EV6 GT Home Graphic 1.3.0. No MD5 pin: bin/ev6patch accepts any Launcher_WP3.apk that is a valid launcher apk
+# EV6 GT Home Graphic 1.4.1 (Home screen part, unchanged from 1.3.0). No MD5 pin: bin/ev6patch accepts any Launcher_WP3.apk that is a valid launcher apk
 # (AndroidManifest.xml, resources.arsc, META-INF/MANIFEST.MF) AND holds all 128 EV home-widget entries it replaces:
 # the 126 frames (home_etc_battery_NN, _y_NN, _r_NN; day = res/drawable-hdpi, night = res/drawable-night-hdpi) and the
 # 2 charging-bolt overlays (ev_etc_battery_s_charging.png). Everything else is copied byte for byte.

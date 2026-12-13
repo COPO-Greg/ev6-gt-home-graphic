@@ -1,3 +1,6 @@
 *.apk
 *.zip
 /files/
+__pycache__/
+*.pyc
+work/

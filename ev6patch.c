@@ -1,12 +1,24 @@
 /* ev6patch: copy a stock APK (zip) with some STORED entries replaced by files.
- *   usage: ev6patch in.apk out.apk entry=file [entry=file ...]
- * v1.3.0: no MD5 pin. The input is accepted when it is a zip with AndroidManifest.xml, resources.arsc and
- * META-INF/MANIFEST.MF AND it holds all 128 EV home-widget entries this package replaces (126 home_etc_battery*.webp
- * + 2 ev_etc_battery_s_charging.png, day = res/drawable-hdpi, night = res/drawable-night-hdpi), every one STORED.
- * Otherwise it exits 1 naming how many are missing, and writes no output file.
+ *   usage: ev6patch [--set home|ev] in.apk out.apk entry=file [entry=file ...]
+ * v1.4.1 (package ev6.gt.graphic). No MD5 pin. The input is accepted only when it is a zip with AndroidManifest.xml,
+ * resources.arsc and META-INF/MANIFEST.MF AND it holds every entry of the chosen set, every one STORED:
+ *   --set home (default, as in 1.3.0): Launcher_WP3.apk, 128 EV home-widget entries (126 home_etc_battery*.webp +
+ *     2 ev_etc_battery_s_charging.png, day = res/drawable-hdpi, night = res/drawable-night-hdpi).
+ *   --set ev: HKMC_TAppEV3.apk, 220 CORE Electric Vehicle / Electricity Use screen entries (day = res/drawable-nodpi,
+ *     night = res/drawable-night-nodpi; per mode: ev_ic_battery_bg_hatch_nor/_war, ev_ic_battery_cover_hatch,
+ *     ev_etc_battery_charging, ev_etc_battery_s_charging and ev_etc_battery_{,y_,r_,s_,s_r_}00..20), plus 21 OPTIONAL
+ *     car-body entries (1.4.1): the generic ev_ic_battery_bg_nor/_bg_war/_cover and the suv, ce_sedan, sedan and 1ttruck
+ *     bg_*_nor/_war and cover_* layers (day-only ones in res/drawable-nodpi; suv and ce_sedan also in
+ *     res/drawable-night-nodpi). An optional entry the apk does not hold is skipped (its replacement file is ignored).
+ * Every CORE entry (and every optional entry the apk holds) must also be given a replacement file. Otherwise no output
+ * file is written.
+ * --set ev only: the stock HKMC_TAppEV3.apk keeps 5 of its 220 targets DEFLATED (night ev_etc_battery_y_16..y_20, with
+ *   a data descriptor). Those are accepted too; like every replaced entry they are written STORED and 4-byte aligned
+ *   (the stock deflated data is not copied). --set home still requires all 128 STORED, as in 1.3.0.
  * Everything else is copied as it was (same order, same bytes; STORED data stays 4-byte aligned like zipalign),
  * so AndroidManifest.xml, resources.arsc and META-INF stay byte-for-byte. Replaced entries are written STORED.
- * Exit 0: written. 1: error (reason on stderr, last line). 2: usage.
+ * Exit 0: written. 1: error (reason on stderr, last line). 2: usage. 3: this apk does not hold the set's entries
+ * (another head unit / app variant), nothing written.
  * Plain C, libc only (static ARMv7 on the head unit, any CPU on a PC for testing). Zip fields are read and written
  * byte by byte, so it is endian- and alignment-safe. No zip64, no zlib: deflated entries are copied untouched. */
 #define _FILE_OFFSET_BITS 64
@@ -17,11 +29,12 @@
 
 static FILE *fo, *fi;
 static const char *outname;
-static void die(const char *m, const char *a) {
+static void die_rc(int rc, const char *m, const char *a) {
     fprintf(stderr, "ev6patch: %s%s%s\n", m, a ? " " : "", a ? a : "");
     if (fo) { fclose(fo); fo = NULL; if (outname) remove(outname); }   /* never leave a partial output */
-    exit(1);
+    exit(rc);
 }
+static void die(const char *m, const char *a) { die_rc(1, m, a); }
 static uint32_t g16(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8; }
 static uint32_t g32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 static void p16(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
@@ -57,14 +70,48 @@ static uint8_t *slurp(const char *path, size_t *n) {
 
 typedef struct { const char *name, *file; int used; } repl_t;
 
-#define NEXP 128
-/* The 128 entries this package replaces. idx 0..63 day (res/drawable-hdpi), 64..127 night (res/drawable-night-hdpi);
- * within a half: 0 = ev_etc_battery_s_charging.png, 1..21 home_etc_battery_NN, 22..42 _y_NN, 43..63 _r_NN. */
+#define NMAX 241
+static int set_ev = 0, nexp = 128, ncore = 128;
+static const char *set_what = "EV home-widget";
+/* home (128): idx 0..63 day (res/drawable-hdpi), 64..127 night (res/drawable-night-hdpi); within a half:
+ *   0 = ev_etc_battery_s_charging.png, 1..21 home_etc_battery_NN, 22..42 _y_NN, 43..63 _r_NN.
+ * ev (220): idx 0..109 day (res/drawable-nodpi), 110..219 night (res/drawable-night-nodpi); within a half:
+ *   0..2 ev_ic_battery_bg_hatch_nor, _bg_hatch_war, _cover_hatch; 3 ev_etc_battery_charging; 4 ev_etc_battery_s_charging;
+ *   5..109 ev_etc_battery_{,y_,r_,s_,s_r_}NN (21 each).
+ * ev optional (220..240, 1.4.1): 220..222 generic ev_ic_battery_bg_nor, _bg_war, _cover (nodpi); then, in order, suv
+ *   (day nor/war/cover, night nor/war/cover), ce_sedan (same 6), sedan (day 3), 1ttruck (day 3). */
 static void expected_name(int idx, char *b, size_t n) {
-    const char *dir = idx < 64 ? "res/drawable-hdpi" : "res/drawable-night-hdpi";
-    int k = idx % 64;
-    if (k == 0) snprintf(b, n, "%s/ev_etc_battery_s_charging.png", dir);
-    else { k--; snprintf(b, n, "%s/home_etc_battery_%s%02d.webp", dir, k / 21 == 0 ? "" : (k / 21 == 1 ? "y_" : "r_"), k % 21); }
+    if (set_ev && idx >= 220) {
+        static const char *body[4] = { "suv", "ce_sedan", "sedan", "1ttruck" };
+        int k = idx - 220;
+        if (k < 3) { static const char *g[3] = { "bg_nor", "bg_war", "cover" }; snprintf(b, n, "res/drawable-nodpi/ev_ic_battery_%s.webp", g[k]); return; }
+        k -= 3;
+        {   /* k 0..17: suv day 0..2, suv night 3..5, ce_sedan day 6..8, night 9..11, sedan 12..14, 1ttruck 15..17 */
+            int bi, night = 0, w; const char *bn;
+            if (k < 12) { bi = k / 6; night = (k % 6) >= 3; w = k % 3; } else { bi = 2 + (k - 12) / 3; w = (k - 12) % 3; }
+            bn = body[bi];
+            if (w == 2) snprintf(b, n, "res/%s/ev_ic_battery_cover_%s.webp", night ? "drawable-night-nodpi" : "drawable-nodpi", bn);
+            else snprintf(b, n, "res/%s/ev_ic_battery_bg_%s_%s.webp", night ? "drawable-night-nodpi" : "drawable-nodpi", bn, w ? "war" : "nor");
+        }
+        return;
+    }
+    if (set_ev) {
+        static const char *car[3] = { "ev_ic_battery_bg_hatch_nor", "ev_ic_battery_bg_hatch_war", "ev_ic_battery_cover_hatch" };
+        static const char *pre[5] = { "", "y_", "r_", "s_", "s_r_" };
+        const char *dir = idx < 110 ? "res/drawable-nodpi" : "res/drawable-night-nodpi";
+        int k = idx % 110;
+        if (k < 3) snprintf(b, n, "%s/%s.webp", dir, car[k]);
+        else if (k == 3) snprintf(b, n, "%s/ev_etc_battery_charging.webp", dir);
+        else if (k == 4) snprintf(b, n, "%s/ev_etc_battery_s_charging.webp", dir);
+        else { k -= 5; snprintf(b, n, "%s/ev_etc_battery_%s%02d.webp", dir, pre[k / 21], k % 21); }
+        return;
+    }
+    {
+        const char *dir = idx < 64 ? "res/drawable-hdpi" : "res/drawable-night-hdpi";
+        int k = idx % 64;
+        if (k == 0) snprintf(b, n, "%s/ev_etc_battery_s_charging.png", dir);
+        else { k--; snprintf(b, n, "%s/home_etc_battery_%s%02d.webp", dir, k / 21 == 0 ? "" : (k / 21 == 1 ? "y_" : "r_"), k % 21); }
+    }
 }
 static int name_is(const uint8_t *p, uint32_t nl, const char *s) { return strlen(s) == nl && !memcmp(p, s, nl); }
 
@@ -72,40 +119,48 @@ static int name_is(const uint8_t *p, uint32_t nl, const char *s) { return strlen
  * holds all 128 expected entries, STORED, and every one of them has a replacement file. */
 static void precheck(const uint8_t *cd, size_t cdsz, uint32_t n_ent, repl_t *rp, size_t nrepl) {
     static const char *req[3] = { "AndroidManifest.xml", "resources.arsc", "META-INF/MANIFEST.MF" };
-    char ex[NEXP][96], msg[400]; int present[NEXP], stored[NEXP], given[NEXP], has[3] = { 0, 0, 0 };
-    int i, miss = 0, nstored = 0, ngiven = 0; size_t e = 0, j; uint32_t k; const char *first = NULL;
-    for (i = 0; i < NEXP; i++) { expected_name(i, ex[i], sizeof(ex[i])); present[i] = stored[i] = given[i] = 0; }
+    static char ex[NMAX][96]; char msg[400]; static int present[NMAX], stored[NMAX], given[NMAX], has[3] = { 0, 0, 0 };
+    int i, miss = 0, nstored = 0, ngiven = 0, nneed = 0; size_t e = 0, j; uint32_t k; const char *first = NULL;
+    for (i = 0; i < nexp; i++) { expected_name(i, ex[i], sizeof(ex[i])); present[i] = stored[i] = given[i] = 0; }
     for (k = 0; k < n_ent; k++) {
         const uint8_t *c = cd + e; uint32_t nl, xl, cl;
         if (e + 46 > cdsz || g32(c) != 0x02014b50u) die("damaged central directory in", inname);
         nl = g16(c + 28); xl = g16(c + 30); cl = g16(c + 32);
         if (e + 46 + nl + xl + cl > cdsz) die("damaged central directory in", inname);
         for (i = 0; i < 3; i++) if (name_is(c + 46, nl, req[i])) has[i] = 1;
-        for (i = 0; i < NEXP; i++) if (name_is(c + 46, nl, ex[i])) { present[i] = 1; stored[i] = g16(c + 10) == 0; }
+        for (i = 0; i < nexp; i++) if (name_is(c + 46, nl, ex[i])) { present[i] = 1; stored[i] = g16(c + 10) == 0 || (set_ev && g16(c + 10) == 8); }
         e += 46 + nl + xl + cl;
     }
-    for (i = 0; i < 3; i++) if (!has[i]) die("this is not an Android launcher apk, it has no", req[i]);
-    for (i = 0; i < NEXP; i++) { if (!present[i]) { miss++; if (!first) first = ex[i]; } else if (!stored[i]) nstored++; }
-    if (miss) {
-        snprintf(msg, sizeof(msg), "%d of %d EV widget entries are missing from this apk (first: %.90s). Wrong head unit or launcher version, nothing written.", miss, NEXP, first);
-        die(msg, NULL);
+    for (i = 0; i < 3; i++) if (!has[i]) die_rc(3, "this is not an Android apk of the expected kind, it has no", req[i]);
+    for (i = 0; i < nexp; i++) {
+        if (!present[i]) { if (i < ncore) { miss++; if (!first) first = ex[i]; } }
+        else if (!stored[i]) nstored++;
     }
-    if (nstored) { snprintf(msg, sizeof(msg), "%d of %d EV widget entries are not STORED in this apk. Nothing written.", nstored, NEXP); die(msg, NULL); }
+    if (miss) {
+        snprintf(msg, sizeof(msg), "%d of %d core %s entries are missing from this apk (first: %.90s). Wrong head unit or app version, nothing written.", miss, ncore, set_what, first);
+        die_rc(3, msg, NULL);
+    }
+    if (nstored) { snprintf(msg, sizeof(msg), "%d of %d %s entries are not STORED (or, for --set ev, DEFLATED) in this apk. Nothing written.", nstored, nexp, set_what); die_rc(3, msg, NULL); }
     for (j = 0; j < nrepl; j++) {
         int hit = 0; FILE *t;
-        for (i = 0; i < NEXP; i++) if (!strcmp(rp[j].name, ex[i])) { hit = 1; given[i] = 1; }
-        if (!hit) die("not one of the 128 expected entries:", rp[j].name);
+        for (i = 0; i < nexp; i++) if (!strcmp(rp[j].name, ex[i])) { hit = 1; given[i] = 1; if (!present[i]) rp[j].used = 2; }  /* 2: optional entry this apk lacks, skipped */
+        if (!hit) die("not one of the expected entries of this set:", rp[j].name);
         if (!(t = fopen(rp[j].file, "rb"))) die("cannot open", rp[j].file);
         fclose(t);
     }
-    for (i = 0; i < NEXP; i++) ngiven += given[i];
-    if (ngiven != NEXP) { snprintf(msg, sizeof(msg), "the package passed %d of %d replacement files. Nothing written.", ngiven, NEXP); die(msg, NULL); }
+    for (i = 0; i < nexp; i++) if (present[i] || i < ncore) { nneed++; ngiven += given[i]; }
+    if (ngiven != nneed) { snprintf(msg, sizeof(msg), "the package passed %d of %d replacement files. Nothing written.", ngiven, nneed); die(msg, NULL); }
 }
 
 int main(int argc, char **argv) {
     uint8_t tail[65557 + 22], *cd, *cdout; size_t tl, cdsz, nrepl = 0, e = 0, cdlen = 0, i, hits = 0;
     uint32_t cd_off, n_ent, k, prev = 0; repl_t *rp; long fsz = 0; int found = 0;
-    if (argc < 4) { fprintf(stderr, "usage: ev6patch in.apk out.apk entry=file ...\n"); return 2; }
+    if (argc >= 3 && !strcmp(argv[1], "--set")) {
+        if (!strcmp(argv[2], "ev")) { set_ev = 1; ncore = 220; nexp = 241; set_what = "EV app screen"; }
+        else if (strcmp(argv[2], "home")) { fprintf(stderr, "ev6patch: unknown set %s (home or ev)\n", argv[2]); return 2; }
+        argv += 2; argc -= 2;
+    }
+    if (argc < 4) { fprintf(stderr, "usage: ev6patch [--set home|ev] in.apk out.apk entry=file ...\n"); return 2; }
     inname = argv[1];
     rp = calloc((size_t)argc, sizeof(repl_t));
     for (i = 3; i < (size_t)argc; i++) {
@@ -152,7 +207,7 @@ int main(int argc, char **argv) {
         start = opos;
         if (r) {
             size_t dn; uint8_t *data; uint32_t pad = (uint32_t)((4 - (opos + 30 + nl) % 4) % 4);
-            if (meth != 0) die("entry is not STORED in the stock apk:", (char *)nm);
+            if (meth != 0 && !(set_ev && meth == 8)) die("entry is not STORED in the stock apk:", (char *)nm);
             if (r->used) die("entry named twice:", (char *)nm);
             data = slurp(r->file, &dn);
             if (dn > 0x7fffffffu) die("file too large:", r->file);
